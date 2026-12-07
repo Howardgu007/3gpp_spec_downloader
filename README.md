@@ -40,17 +40,10 @@ python3 -m spec_rag --root "$data_root" search \
 | 条款检索 | 通过 SQLite FTS5 匹配英文词项，或按完整条款号精确查询。查询须指定规范号和版本。 |
 | 版本订阅 | 轮询指定 Release，归档校验后将版本事件写入 SQLite outbox。可按订阅者投递 HMAC 签名的 Webhook，由 SQLite inbox 按事件 ID 去重。 |
 
-```mermaid
-flowchart TD
-  A["3GPP 官方归档"] --> D["下载、校验与解压"]
-  W["Release 轮询"] --> D
-  D --> C["DOCX 与下载清单"]
-  C --> I["按版本建 SQLite FTS5 索引"]
-  I --> Q["条款查询与引用"]
-  D -->|"由 watcher 发起时"| O["版本事件 outbox"]
-  O --> H["签名 Webhook"]
-  H --> S["订阅 inbox"]
-```
+| 流程 | 步骤 |
+| --- | --- |
+| 固定版本检索 | 官方归档 → 下载、校验与解压 → DOCX 和下载清单 → 按版本建立 SQLite FTS5 索引 → 条款查询与引用 |
+| 版本订阅 | Release 轮询 → 下载、校验与解压 → 版本事件 outbox → 签名 Webhook → 订阅 inbox |
 
 从快速开始所在目录运行以下命令，可查看可用版本、校验已有下载或检查订阅事件：
 
