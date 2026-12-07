@@ -1,0 +1,98 @@
+# 3GPP Spec Downloader & Clause Retrieval
+
+从 3GPP 官方归档下载指定 Release 和版本的规范，校验并解压 ZIP，将 DOCX 建成可按版本查询的条款索引。检索结果返回条款号、原文摘录和归档地址，便于在分析 5G 核心网流程时回查证据。
+
+**已验证的示例**是在 WSL 上下载 TS 23.502 V17.15.0，生成 **859 条索引记录**，精确检索到 **4.2.2.2.2 General Registration**。
+
+## 快速开始
+
+需要 Python 3.10+，其 SQLite 需要支持 FTS5。项目使用 Python 标准库。以下命令适用于 Linux 和 WSL，首次下载需要访问 3GPP 官方归档。
+
+在包含本 README 的仓库根目录运行。源码保留在仓库中，下载文件和索引写入用户数据目录。
+
+```bash
+cd 5GC_Agent_3GPP_SpecSync_v0.1
+data_root="$HOME/.local/share/3gpp-rag"
+
+python3 -m ingestion.download_specs --root "$data_root" download \
+  --spec 23.502 --release 17 --version 17.15.0 &&
+python3 -m spec_rag --root "$data_root" index \
+  --spec 23.502 --version 17.15.0 &&
+python3 -m spec_rag --root "$data_root" search \
+  --spec 23.502 --version 17.15.0 --query '4.2.2.2.2'
+```
+
+预期结果包含 `spec_id` = `23.502`、`release` = `17`、`version` = `17.15.0`、`clause` = `4.2.2.2.2` 和 `title` = `General Registration`，并带有 `excerpt`、`source_url`、`document` 和 `document_sha256`。
+
+英文关键词查询示例：
+
+```bash
+python3 -m spec_rag --root "$data_root" search \
+  --spec 23.502 --version 17.15.0 --query 'registration request' --limit 5
+```
+
+## 下载、检索和订阅
+
+| 能力 | 当前实现 |
+| --- | --- |
+| 归档下载 | 按 Release 或具体版本选择官方 ZIP。支持生成固定版本计划、带校验器的续传、ZIP CRC 检查、安全解压和 SHA256 校验。 |
+| 条款索引 | 读取下载清单并复核解压文件，解析有显式编号的 DOCX 标题、正文和简单表格。重建时按规范和版本替换索引，保留其他版本。 |
+| 条款检索 | 通过 SQLite FTS5 匹配英文词项，或按完整条款号精确查询。查询须指定规范号和版本。 |
+| 版本订阅 | 轮询指定 Release，归档校验后将版本事件写入 SQLite outbox。可按订阅者投递 HMAC 签名的 Webhook，由 SQLite inbox 按事件 ID 去重。 |
+
+```mermaid
+flowchart TD
+  A["3GPP 官方归档"] --> D["下载、校验与解压"]
+  W["Release 轮询"] --> D
+  D --> C["DOCX 与下载清单"]
+  C --> I["按版本建 SQLite FTS5 索引"]
+  I --> Q["条款查询与引用"]
+  D -->|"由 watcher 发起时"| O["版本事件 outbox"]
+  O --> H["签名 Webhook"]
+  H --> S["订阅 inbox"]
+```
+
+从快速开始所在目录运行以下命令，可查看可用版本、校验已有下载或检查订阅事件：
+
+```bash
+python3 -m ingestion.download_specs --root "$data_root" list \
+  --spec 23.502 --release 17
+python3 -m ingestion.download_specs --root "$data_root" verify
+python3 -m ingestion.spec_watcher --root "$data_root" watch \
+  --spec 23.502 --release 17 --once
+python3 -m ingestion.spec_watcher --root "$data_root" events
+```
+
+watcher 首次运行时选取指定 Release 的最新归档，后续按版本升序处理更新。它与上面的固定版本检索可以各自运行。当前通过 CLI 手动建立索引，订阅事件持久化到 inbox 后可供后续索引任务消费。
+
+## 目录与数据
+
+| 位置 | 用途 |
+| --- | --- |
+| `5GC_Agent_3GPP_SpecSync_v0.1/ingestion/` | 下载器、版本 watcher 和 Webhook 接收端 |
+| `5GC_Agent_3GPP_SpecSync_v0.1/spec_rag/` | DOCX 条款解析、版本索引和查询 CLI |
+| `5GC_Agent_3GPP_SpecSync_v0.1/tests/` | 下载、订阅和条款检索测试 |
+| `$data_root/data/raw/3gpp/` | 规范 ZIP 和解压文件 |
+| `$data_root/data/manifests/` | 下载清单、事件 outbox 和订阅 inbox |
+| `$data_root/data/index/spec_clauses.sqlite3` | 本地条款索引 |
+
+原始规范从官方站点获取。下载件、SQLite 数据库和本地密钥放在运行数据目录或本地环境配置中。
+
+## 测试与验收
+
+在源码子目录执行。全量测试包含真实 HTTP 回环用例，运行环境须允许连接 `127.0.0.1`。
+
+```bash
+python3 -m unittest discover -s tests -p test_spec_rag.py -v
+python3 -m unittest discover -s tests -v
+```
+
+- 真实样本使用 TS 23.502 V17.15.0，ZIP 大小为 13,004,821 字节。WSL 验收生成 859 条索引记录，精确查询命中目标条款，DOCX SHA256 与基准清单一致。见[归档基准清单](5GC_Agent_3GPP_SpecSync_v0.1/docs/benchmarks/3gpp_smoke_manifest.json)。
+- 三项条款检索测试覆盖引用字段、重复入库、版本隔离，以及校验失败后保留旧索引。见[条款检索说明](5GC_Agent_3GPP_SpecSync_v0.1/docs/SPEC_RAG.md)。
+- 归档同步与签名 Webhook 的历史 Linux 验收见[同步验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/benchmarks/SPEC_SYNC_TEST_RESULTS.md)。
+
+## 后续计划
+
+- 补充真实规范的关键词命中、无匹配查询和跨版本回归。
+- 由订阅 inbox 触发索引任务，通过回归后再启用新版本。
+- 增加 MCP 查询服务，为 free5GC 排障 Agent 提供带版本的规范引用。
