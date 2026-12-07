@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from .download_specs import (
-    ArchiveClient, CORE_SPECS, DownloadError, download, now, parse_listing,
+    ArchiveClient, CORE_SPECS, DownloadError, SpecVersion, download, now, parse_listing,
 )
 
 
@@ -33,6 +33,14 @@ def open_outbox(root: Path) -> sqlite3.Connection:
       release INTEGER NOT NULL,
       version TEXT NOT NULL,
       payload TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pending_versions(
+      spec_id TEXT NOT NULL,
+      release INTEGER NOT NULL,
+      version TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      source_url TEXT NOT NULL,
+      PRIMARY KEY(spec_id, release)
     );
     CREATE TABLE IF NOT EXISTS deliveries(
       event_id TEXT NOT NULL REFERENCES events(event_id),
@@ -65,16 +73,66 @@ def event_for(record: dict) -> dict:
     }
 
 
+def pending_version(conn, spec, release):
+    row = conn.execute(
+        "SELECT version,filename,source_url FROM pending_versions WHERE spec_id=? AND release=?",
+        (spec, release),
+    ).fetchone()
+    return SpecVersion(spec, *row) if row else None
+
+
+def publish_version(client, conn, root, entry):
+    # Keep the selected version across restarts, even if the listing changes.
+    scope = (entry.spec_id, entry.release)
+    with conn:
+        conn.execute(
+            """INSERT INTO pending_versions(spec_id,release,version,filename,source_url)
+               VALUES(?,?,?,?,?) ON CONFLICT(spec_id,release) DO NOTHING""",
+            (*scope, entry.version, entry.filename, entry.source_url),
+        )
+        if pending_version(conn, *scope) != entry:
+            raise DownloadError(f"Another version is pending for {entry.spec_id}/Rel-{entry.release}")
+
+    record = download(client, root, entry)
+    event = event_for(record)
+    with conn:
+        cursor = conn.execute(
+            """INSERT INTO events(event_id,spec_id,release,version,payload)
+               VALUES(?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING""",
+            (event["event_id"], *scope, entry.version, json.dumps(event, ensure_ascii=False)),
+        )
+        conn.execute(
+            "DELETE FROM pending_versions WHERE spec_id=? AND release=? AND version=?",
+            (*scope, entry.version),
+        )
+    if cursor.rowcount:
+        print(json.dumps({"seq": cursor.lastrowid, **event}, ensure_ascii=False), flush=True)
+
+
 def poll_once(client, conn, root, specs, releases):
     failures = 0
     for spec in dict.fromkeys(specs):
+        ready_releases = []
+        for release in dict.fromkeys(releases):
+            try:
+                queued = pending_version(conn, spec, release)
+                if queued is not None:
+                    publish_version(client, conn, root, queued)
+            except Exception as exc:
+                failures += 1
+                print(f"Recovery failed {spec}/Rel-{release}: {exc}", file=sys.stderr)
+            else:
+                ready_releases.append(release)
+        if not ready_releases:
+            continue
+
         try:
             versions = parse_listing(spec, client.listing(spec))
         except Exception as exc:
             failures += 1
             print(f"Listing failed for {spec}: {exc}", file=sys.stderr)
             continue
-        for release in dict.fromkeys(releases):
+        for release in ready_releases:
             try:
                 candidates = [v for v in versions if v.release == release]
                 if not candidates:
@@ -86,20 +144,9 @@ def poll_once(client, conn, root, specs, releases):
                 # Initial subscription bootstraps latest within the selected Release.
                 # Later polls process every higher version in numeric order.
                 high = max((tuple(map(int, row[0].split("."))) for row in old), default=None)
-                pending = [v for v in candidates if v.numbers > high] if high else candidates[-1:]
-                for entry in pending:
-                    record = download(client, root, entry)
-                    event = event_for(record)
-                    # A crash after the manifest commit but before this transaction
-                    # is recoverable: next poll reuses the verified local download.
-                    with conn:
-                        cursor = conn.execute(
-                            """INSERT INTO events(event_id,spec_id,release,version,payload)
-                               VALUES(?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING""",
-                            (event["event_id"], spec, release, entry.version, json.dumps(event, ensure_ascii=False)),
-                        )
-                    if cursor.rowcount:
-                        print(json.dumps({"seq": cursor.lastrowid, **event}, ensure_ascii=False), flush=True)
+                new_versions = [v for v in candidates if v.numbers > high] if high else candidates[-1:]
+                for entry in new_versions:
+                    publish_version(client, conn, root, entry)
             except Exception as exc:
                 failures += 1
                 print(f"Poll failed {spec}/Rel-{release}: {exc}", file=sys.stderr)

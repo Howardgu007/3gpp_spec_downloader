@@ -2,13 +2,17 @@ import hashlib
 import hmac
 import io
 import json
+import sqlite3
 import tempfile
 import threading
-from http.server import ThreadingHTTPServer
+import time
 import unittest
 import urllib.error
+import urllib.request
 import zipfile
+from contextlib import closing
 from email.message import Message
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -148,17 +152,75 @@ class Tests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), blob)
 
     def test_subscription_bootstrap_and_new_versions(self):
-        c = Client(zipped(), ("h00", "h10"))
-        conn = w.open_outbox(self.root)
-        self.addCleanup(conn.close)
-        with patch("builtins.print"):
-            self.assertEqual(w.poll_once(c, conn, self.root, ["23.502"], [17]), 0)
-            self.assertEqual(w.poll_once(c, conn, self.root, ["23.502"], [17]), 0)
-            c.versions = ("h00", "h10", "h20", "h30")
-            self.assertEqual(w.poll_once(c, conn, self.root, ["23.502"], [17]), 0)
-        self.assertEqual(conn.execute("SELECT version FROM events ORDER BY seq").fetchall(),
-                         [("17.1.0",), ("17.2.0",), ("17.3.0",)])
-        self.assertEqual(len(c.calls), 3)
+        client = Client(zipped(), ("h80", "h90"))
+        with closing(w.open_outbox(self.root)) as conn, patch("builtins.print"):
+            self.assertEqual(w.poll_once(client, conn, self.root, ["23.502"], [17]), 0)
+            self.assertEqual(conn.execute("SELECT version FROM events").fetchall(), [("17.9.0",)])
+            self.assertEqual(len(client.calls), 1)
+            client.versions = ("hb0", "h80", "h90", "ha0")
+            self.assertEqual(w.poll_once(client, conn, self.root, ["23.502"], [17]), 0)
+            self.assertEqual(w.poll_once(client, conn, self.root, ["23.502"], [17]), 0)
+            self.assertEqual(conn.execute("SELECT version FROM events ORDER BY seq").fetchall(),
+                             [("17.9.0",), ("17.10.0",), ("17.11.0",)])
+        self.assertEqual(len(client.calls), 3)
+
+    def test_bootstrap_recovers_pending_version_before_new_release_listing(self):
+        for scenario, versions, denied_write in (
+            ("old-listed", ("hg0", "hf0"), (sqlite3.SQLITE_INSERT, "events")),
+            ("old-absent", ("hg0",), (sqlite3.SQLITE_INSERT, "events")),
+            ("listing-unavailable", ("hg0",), (sqlite3.SQLITE_INSERT, "events")),
+            ("pending-delete-failed", ("hg0",), (sqlite3.SQLITE_DELETE, "pending_versions")),
+        ):
+            def fail_write(action, table, _column, _database, _trigger):
+                if (action, table) == denied_write:
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            with self.subTest(scenario=scenario), patch("builtins.print"):
+                root = self.root / scenario
+                client = Client(zipped(), ("hf0",))
+                with closing(w.open_outbox(root)) as conn:
+                    conn.set_authorizer(fail_write)
+                    self.assertEqual(w.poll_once(client, conn, root, ["23.502"], [17]), 1)
+                    self.assertEqual(conn.execute("SELECT version FROM events").fetchall(), [])
+                    self.assertEqual(conn.execute("SELECT version FROM pending_versions").fetchall(),
+                                     [("17.15.0",)])
+
+                manifest = d.load_json(d.manifest_path(root))["specifications"]
+                self.assertEqual(manifest["23.502@17.15.0"]["status"], "complete")
+                client.versions = versions
+
+                with closing(w.open_outbox(root)) as conn:
+                    if scenario == "listing-unavailable":
+                        with patch.object(client, "listing", side_effect=OSError("listing unavailable")):
+                            self.assertEqual(w.poll_once(client, conn, root, ["23.502"], [17]), 1)
+                        self.assertEqual(conn.execute("SELECT version FROM events").fetchall(),
+                                         [("17.15.0",)])
+                        self.assertEqual(len(client.calls), 1)
+                    self.assertEqual(w.poll_once(client, conn, root, ["23.502"], [17]), 0)
+                    self.assertEqual(w.poll_once(client, conn, root, ["23.502"], [17]), 0)
+                    self.assertEqual(conn.execute("SELECT version FROM events ORDER BY seq").fetchall(),
+                                     [("17.15.0",), ("17.16.0",)])
+                    self.assertEqual(conn.execute("SELECT version FROM pending_versions").fetchall(), [])
+                self.assertEqual(len(client.calls), 2)
+
+    def test_download_failure_preserves_selected_version(self):
+        client = Client(zipped(), ("he0", "hf0"))
+        selected = candidate("hf0")
+        with closing(w.open_outbox(self.root)) as conn, patch("builtins.print"):
+            with patch.object(client, "open", side_effect=OSError("archive unavailable")):
+                self.assertEqual(w.poll_once(client, conn, self.root, ["23.502"], [17]), 1)
+            self.assertEqual(conn.execute(
+                "SELECT version,filename,source_url FROM pending_versions"
+            ).fetchall(), [(selected.version, selected.filename, selected.source_url)])
+            self.assertEqual(conn.execute("SELECT version FROM events").fetchall(), [])
+
+        client.versions = ("hg0",)
+        with closing(w.open_outbox(self.root)) as conn, patch("builtins.print"):
+            self.assertEqual(w.poll_once(client, conn, self.root, ["23.502"], [17]), 0)
+            self.assertEqual(conn.execute("SELECT version FROM events ORDER BY seq").fetchall(),
+                             [("17.15.0",), ("17.16.0",)])
+            self.assertEqual(conn.execute("SELECT version FROM pending_versions").fetchall(), [])
 
     def test_webhook_failure_retries_without_duplicate_event(self):
         c = Client(zipped())
@@ -175,29 +237,82 @@ class Tests(unittest.TestCase):
         self.assertEqual(conn.execute("SELECT attempts FROM deliveries").fetchone()[0], 2)
 
     def test_actual_http_webhook_to_durable_inbox(self):
-        rec = d.download(Client(zipped()), self.root, candidate())
-        event = w.event_for(rec)
-        payload = json.dumps(event)
         path = self.root / "inbox.sqlite3"
-        server = ThreadingHTTPServer(("127.0.0.1", 0), sub.make_handler(path, "secret"))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            url = f"http://127.0.0.1:{server.server_port}/spec-events"
-            with self.assertRaises(urllib.error.HTTPError) as error:
-                w.push(url, "wrong-secret", payload, 5)
-            self.assertEqual(error.exception.code, 401)
-            w.push(url, "secret", payload, 5)
-            w.push(url, "secret", payload, 5)
-            conn = sub.inbox(path)
+        with closing(w.open_outbox(self.root)) as outbox, closing(sub.inbox(path)) as inbox:
+            with patch("builtins.print"):
+                self.assertEqual(w.poll_once(Client(zipped()), outbox, self.root, ["23.502"], [17]), 0)
+            event_id, payload = outbox.execute("SELECT event_id,payload FROM events").fetchone()
+            handler = sub.make_handler(path, "secret")
+            statuses = []
+
+            class RecordingHandler(handler):
+                def send_response(self, code, message=None):
+                    statuses.append(code)
+                    super().send_response(code, message)
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), RecordingHandler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
             try:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM inbox").fetchone()[0], 1)
+                url = f"http://127.0.0.1:{server.server_port}/spec-events"
+                self.assert_invalid_webhook_requests(url, event_id, payload)
+                self.assertEqual(inbox.execute("SELECT event_id FROM inbox").fetchall(), [])
+
+                real_push = w.push
+
+                def lose_ack(*args):
+                    real_push(*args)
+                    raise OSError("receipt lost after accepted delivery")
+
+                delivery = (outbox, "rag", url, "secret", 5)
+                with patch.object(w, "push", side_effect=lose_ack), patch("builtins.print"):
+                    self.assertEqual(w.deliver(*delivery), 1)
+                self.assertEqual(outbox.execute("SELECT attempts,delivered_at FROM deliveries").fetchone(),
+                                 (1, None))
+                self.assertEqual(inbox.execute("SELECT event_id,state FROM inbox").fetchall(),
+                                 [(event_id, "pending")])
+
+                with patch.object(w, "push", wraps=real_push) as push, patch("builtins.print"):
+                    self.assertEqual(w.deliver(*delivery), 0)
+                    self.assertEqual(w.deliver(*delivery), 0)
+                    self.assertEqual(push.call_count, 1)
+                self.assertEqual(outbox.execute(
+                    "SELECT attempts,delivered_at IS NOT NULL,last_error FROM deliveries"
+                ).fetchone(), (2, 1, None))
+                self.assertEqual(inbox.execute("SELECT event_id,state FROM inbox").fetchall(),
+                                 [(event_id, "pending")])
+                self.assertEqual(statuses, [401, 401, 400, 202, 202])
             finally:
-                conn.close()
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
+    def assert_invalid_webhook_requests(self, url, event_id, payload):
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            w.push(url, "wrong-secret", payload, 5)
+        with error.exception as response:
+            self.assertEqual(response.code, 401)
+
+        body = payload.encode("utf-8")
+        current = int(time.time())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for header_id, timestamp, expected_status in (
+            (event_id, current - 301, 401),
+            ("wrong-event-id", current, 400),
+        ):
+            with self.subTest(status=expected_status):
+                stamp = str(timestamp)
+                signature = hmac.new(b"secret", stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+                request = urllib.request.Request(url, data=body, method="POST", headers={
+                    "Content-Type": "application/json",
+                    "X-Spec-Event-ID": header_id,
+                    "X-Spec-Timestamp": stamp,
+                    "X-Spec-Signature": "sha256=" + signature,
+                })
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    opener.open(request, timeout=5)
+                with error.exception as response:
+                    self.assertEqual(response.code, expected_status)
 
     def test_webhook_signature(self):
         payload = '{"event_id":"test"}'
