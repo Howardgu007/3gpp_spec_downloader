@@ -37,8 +37,9 @@ python3 -m spec_rag --root "$data_root" search \
 | --- | --- |
 | 归档下载 | 按 Release 或具体版本选择官方 ZIP。支持生成固定版本计划、带校验器的续传、ZIP CRC 检查、安全解压和 SHA256 校验。 |
 | 条款索引 | 读取下载清单并复核解压文件，解析有显式编号的 DOCX 标题、正文和简单表格。重建时按规范和版本替换索引，保留其他版本。 |
-| 条款检索 | 通过 SQLite FTS5 匹配英文词项，或按完整条款号精确查询。查询须指定规范号和版本。 |
+| 条款检索 | 通过 SQLite FTS5 匹配英文词项，或按完整条款号精确查询。查询须指定规范号及完整版本，或显式选择指定 Release 的活动版本。 |
 | 版本订阅 | 轮询指定 Release，归档校验后将版本事件写入 SQLite outbox。可按订阅者投递 HMAC 签名的 Webhook，由 SQLite inbox 按事件 ID 去重。 |
+| 自动索引 | Worker 从 inbox 取出版本，核验语料并运行回归，通过后更新活动版本。固定版本检索仍可查询历史版本。 |
 
 | 流程 | 步骤 |
 | --- | --- |
@@ -56,7 +57,15 @@ python3 -m ingestion.spec_watcher --root "$data_root" watch \
 python3 -m ingestion.spec_watcher --root "$data_root" events
 ```
 
-watcher 首次运行时选取指定 Release 的最新归档，后续按版本升序处理更新。它与上面的固定版本检索可以各自运行。当前通过 CLI 手动建立索引，订阅事件持久化到 inbox 后可供后续索引任务消费。
+watcher 首次运行时选取指定 Release 的最新归档，后续按版本升序处理更新。它与上面的固定版本检索可以各自运行。签名事件成功进入 inbox 后，可在同一数据根目录运行 `worker --once` 批量建索引。活动查询只选择经回归批准的版本。
+
+```bash
+python3 -m spec_rag --root "$data_root" worker --once
+python3 -m spec_rag --root "$data_root" search \
+  --spec 23.502 --release 17 --active --query '4.2.2.2.2'
+```
+
+默认提供 TS 23.502 V17.15.0 的用例集。新增版本须有适用的回归用例集。缺少用例集或断言失败时，worker 记录原因并保留原活动版本。修复后可用 `worker --once --retry-event <事件ID>` 重试。
 
 ## 目录与数据
 
@@ -95,5 +104,5 @@ git config --local core.hooksPath .githooks
 ## 后续计划
 
 - 补充真实规范的关键词命中、无匹配查询和跨版本回归。
-- 由订阅 inbox 触发索引任务，通过回归后再启用新版本。
+- 在 WSL 完成自动索引的真实 HTTP 回环和官方样本验收。
 - 增加 MCP 查询服务，为 free5GC 排障 Agent 提供带版本的规范引用。

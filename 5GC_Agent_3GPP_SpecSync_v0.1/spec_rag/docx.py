@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -81,8 +82,8 @@ def table_lines(table: ElementTree.Element) -> list[str]:
     return lines
 
 
-def parse_docx(path: Path) -> list[Clause]:
-    with ZipFile(path) as archive:
+def parse_docx(path: Path, *, content: bytes | None = None) -> list[Clause]:
+    with ZipFile(path if content is None else BytesIO(content)) as archive:
         styles = heading_styles(archive)
         body = read_xml(archive, "word/document.xml").find(W + "body")
     if body is None:

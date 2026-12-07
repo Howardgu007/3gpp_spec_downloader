@@ -55,7 +55,7 @@
 
 ## 4. 首个真实回归用例集
 
-以下是拟议的 V17.15.0 验收输入，期望条款由实际文档评审确认。每个非空命中都校验规范号、完整版本、条款号、官方归档 URL 和 DOCX SHA256。
+V17.15.0 的用例已入库，真实样本验证进度见下表。每个非空命中都校验规范号、完整版本、条款号、官方归档 URL 和 DOCX SHA256。
 
 | ID | 查询 | 候选通过条件 | 证据状态 |
 | --- | --- | --- | --- |
@@ -96,3 +96,50 @@ python3 -m unittest discover -s tests -v
 
 Windows 完整 unittest 运行共执行 20 项，19 项通过，1 项真实回环测试受环境阻断。以旧版的 outbox 验证了两次打开后的迁移幂等性，已有事件和投递回执均保留。自动索引、候选门禁与活动版本的新增验收仍待后续增量。
 - 当前记录仅包括固定版本检索真实样本。859 条是该次 V17.15.0 的观测值，置于可复现记录中。解析行为调整后，条款计数变化须可解释和复核。
+
+## 8. PR 2 验证记录
+
+基线 d46b01e。Windows 沙箱运行 32 项，30 项通过。两个真实 HTTP 回环用例因本机连接权限未通过，以实际 HTTP handler 和内存传输重跑整套测试，32 项均通过。真实回环验收仍待在 WSL 执行。
+
+| 用例 | 已验证结果 |
+| --- | --- |
+| TC-01、TC-07 | 旧固定版本 CLI 保持兼容。旧 inbox 和 FTS5 库迁移后，已有历史可查询。 |
+| TC-08、TC-09 | 事件、文件和哈希不符时阻断。已批准的同名版本保留原证据。 |
+| TC-10 至 TC-12 | 两版本切换、回归失败回滚和定向重试均通过。 |
+| TC-13 至 TC-16 | 提交后中断只补回执。迟到旧版仍可查，读快照一致，暂时性失败可重试。 |
+| TC-17 | 合成两版本经实际 handler、SQLite 和 worker 的内存传输验证通过。真实 HTTP 回环待在 WSL 执行。 |
+| TC-18 | 当前沙箱下载官方 ZIP 时连接报 WinError 10013。真实 V17.15.0 的 worker 验收待在可访问官方样本的 WSL 执行。 |
+
+### 在 WSL 复跑官方样本
+
+在源码子目录使用独立或已有的 3GPP 数据根目录。将 DATA_ROOT 和同一个 SPEC_WEBHOOK_SECRET 设置在两个终端的环境中。在第一个终端执行订阅接收端。若本机已有相同根目录的接收进程，可直接使用它。
+
+```bash
+python3 -B -m ingestion.spec_subscriber --root "$DATA_ROOT" serve
+```
+
+在第二个终端验证官方 V17.15.0，签名投递事件，再检查活动查询。已有样本时下载器会复用已通过校验的文件。
+
+```bash
+python3 -B -m ingestion.download_specs --root "$DATA_ROOT" download \
+  --spec 23.502 --release 17 --version 17.15.0
+python3 -B - <<'PY'
+import json
+import os
+from pathlib import Path
+from ingestion.download_specs import manifest_path, load_json
+from ingestion.spec_watcher import event_for, push
+
+root = Path(os.environ["DATA_ROOT"])
+record = load_json(manifest_path(root))["specifications"]["23.502@17.15.0"]
+baseline = load_json(Path("docs/benchmarks/3gpp_smoke_manifest.json"))["specifications"]["23.502@17.15.0"]
+if record["sha256"] != baseline["sha256"] or record["files"] != baseline["files"]:
+    raise SystemExit("Sample hash or DOCX metadata differs from the baseline")
+push("http://127.0.0.1:8810/spec-events", os.environ["SPEC_WEBHOOK_SECRET"], json.dumps(event_for(record)), 5)
+PY
+python3 -B -m spec_rag --root "$DATA_ROOT" worker --once
+python3 -B -m spec_rag --root "$DATA_ROOT" search --spec 23.502 --release 17 --active \
+  --query '4.2.2.2.2'
+```
+
+在此前未批准任何较新版本的数据目录中，活动查询应返回 V17.15.0、目标条款和基准清单中的 DOCX SHA256。已有较新活动版本时，按完整版本查询 V17.15.0 核对历史引用。

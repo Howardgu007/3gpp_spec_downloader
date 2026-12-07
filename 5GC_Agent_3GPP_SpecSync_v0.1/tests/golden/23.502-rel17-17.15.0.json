@@ -1,0 +1,8 @@
+{
+  "id": "ts-23.502-rel17-17.15.0",
+  "cases": [
+    {"id": "G-01", "query": "4.2.2.2.2", "clause": "4.2.2.2.2", "title": "General Registration", "top_k": 1},
+    {"id": "G-02", "query": "general registration", "clause": "4.2.2.2.2", "top_k": 5},
+    {"id": "G-03", "query": "zz3gppunmatchableevidence999", "empty": true, "top_k": 5}
+  ]
+}

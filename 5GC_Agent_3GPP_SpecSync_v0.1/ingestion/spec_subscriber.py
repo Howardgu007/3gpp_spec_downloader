@@ -24,24 +24,47 @@ def verify_signature(secret, stamp, signature, body, current=None):
         return False
 
 
+def inbox_path(root):
+    return root / "data" / "manifests" / "spec_inbox.sqlite3"
+
+
 def inbox(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("""CREATE TABLE IF NOT EXISTS inbox (
-        event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending'
-    )""")
-    conn.commit()
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("""CREATE TABLE IF NOT EXISTS inbox (
+                event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, last_attempt_at TEXT
+            )""")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(inbox)")}
+            for name, definition in (
+                ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_error", "TEXT"),
+                ("last_attempt_at", "TEXT"),
+            ):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE inbox ADD COLUMN {name} {definition}")
+    except sqlite3.Error:
+        conn.close()
+        raise
     return conn
 
 
-def enqueue(path, payload):
+def decode_event(payload):
     event = json.loads(payload)
-    if event.get("event_type") != "spec.version.available":
+    if not isinstance(event, dict) or event.get("event_type") != "spec.version.available":
         raise ValueError("Unsupported event")
     key = f"{event['spec_id']}@{event['version']}:{event['sha256']}"
     if event.get("event_id") != hashlib.sha256(key.encode()).hexdigest():
         raise ValueError("Invalid event ID")
+    return event
+
+
+def enqueue(path, payload):
+    event = decode_event(payload)
     conn = inbox(path)
     try:
         with conn:
@@ -98,12 +121,17 @@ def main():
     serve.add_argument("--port", type=int, default=8810)
     subs.add_parser("list")
     args = p.parse_args()
-    path = args.root.resolve() / "data" / "manifests" / "spec_inbox.sqlite3"
+    path = inbox_path(args.root.resolve())
     if args.command == "list":
         conn = inbox(path)
         try:
-            for event, payload, state in conn.execute("SELECT event_id,payload,state FROM inbox ORDER BY rowid"):
-                print(json.dumps({"inbox_state": state, **json.loads(payload)}, ensure_ascii=False))
+            for payload, state, attempts, error, last_attempt in conn.execute(
+                "SELECT payload,state,attempts,last_error,last_attempt_at FROM inbox ORDER BY rowid"
+            ):
+                print(json.dumps({
+                    **json.loads(payload), "inbox_state": state, "attempts": attempts,
+                    "last_error": error, "last_attempt_at": last_attempt,
+                }, ensure_ascii=False))
         finally:
             conn.close()
         return
