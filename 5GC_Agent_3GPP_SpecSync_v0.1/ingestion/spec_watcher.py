@@ -113,8 +113,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def push(client_url, secret, payload, timeout):
     p = urllib.parse.urlsplit(client_url)
+    loopback = p.hostname in {"localhost", "127.0.0.1", "::1"}
     if (not p.hostname or p.username or p.password or p.fragment or
-            (p.scheme != "https" and not (p.scheme == "http" and p.hostname in {"localhost", "127.0.0.1", "::1"}))):
+            (p.scheme != "https" and not (p.scheme == "http" and loopback))):
         raise ValueError("Webhook must use HTTPS or loopback HTTP, without embedded credentials")
     body = payload.encode("utf-8")
     stamp = str(int(time.time()))
@@ -127,7 +128,10 @@ def push(client_url, secret, payload, timeout):
         "X-Spec-Signature": "sha256=" + signature,
     })
     # Never forward signed event headers to a redirect target.
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+    handlers = [NoRedirect()]
+    if loopback:
+        handlers.append(urllib.request.ProxyHandler({}))
+    with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
         if not 200 <= response.status < 300:
             raise DownloadError(f"Webhook status {response.status}")
 

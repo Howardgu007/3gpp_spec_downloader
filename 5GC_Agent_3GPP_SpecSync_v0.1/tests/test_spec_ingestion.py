@@ -209,5 +209,36 @@ class Tests(unittest.TestCase):
             self.assertEqual(req.get_header("X-spec-signature"), "sha256=" + expected)
 
 
+    def test_webhook_proxy_routing(self):
+        from urllib.request import AbstractHTTPHandler
+        from urllib.response import addinfourl
+
+        payload = '{"event_id":"test"}'
+        proxy = "http://proxy.invalid:3128"
+        cases = (
+            ("http://127.0.0.1:8810/spec-events", "127.0.0.1:8810"),
+            ("http://localhost:8810/spec-events", "localhost:8810"),
+            ("http://[::1]:8810/spec-events", "[::1]:8810"),
+            ("https://localhost:8810/spec-events", "localhost:8810"),
+            ("https://example.org/hook", "proxy.invalid:3128"),
+        )
+
+        def reply(_connection_type, request, **_kwargs):
+            status = 204 if request.host == expected_peer else 500
+            response = addinfourl(io.BytesIO(), Message(), request.full_url, status)
+            response.msg = "No Content" if status == 204 else "Unexpected route"
+            return response
+
+        with (
+            patch("urllib.request.getproxies", return_value={"http": proxy, "https": proxy}),
+            patch("urllib.request.proxy_bypass", return_value=False),
+            patch.object(AbstractHTTPHandler, "do_open", side_effect=reply) as transport,
+        ):
+            for url, expected_peer in cases:
+                with self.subTest(url=url):
+                    w.push(url, "secret", payload, 5)
+            self.assertEqual(transport.call_count, len(cases))
+
+
 if __name__ == "__main__":
     unittest.main()
