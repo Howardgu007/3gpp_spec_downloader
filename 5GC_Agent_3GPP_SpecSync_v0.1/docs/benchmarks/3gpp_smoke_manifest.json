@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "specifications": {
+    "23.502@17.15.0": {
+      "spec_id": "23.502",
+      "version": "17.15.0",
+      "filename": "23502-hf0.zip",
+      "source_url": "https://www.3gpp.org/ftp/Specs/archive/23_series/23.502/23502-hf0.zip",
+      "release": 17,
+      "sha256": "aab5b3deac98ff314cdf17d8ce684f976f94a56092361cdff1751cc2a5868718",
+      "archive_bytes": 13004821,
+      "archive_path": "data/raw/3gpp/23.502/17.15.0/23502-hf0.zip",
+      "extracted_path": "data/raw/3gpp/23.502/17.15.0/extracted",
+      "downloaded_at": "2026-12-06T14:18:12.909955+00:00",
+      "status": "complete",
+      "files": [
+        {
+          "path": "23502-hf0.docx",
+          "bytes": 13928159,
+          "sha256": "7525655589b2afbf913a3194f9970b01989d35eeca26250266ddf155370499ba"
+        }
+      ],
+      "extracted_at": "2026-12-06T14:18:12.996396+00:00"
+    }
+  }
+}
