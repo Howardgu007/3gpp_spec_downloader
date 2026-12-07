@@ -5,7 +5,7 @@
 | 状态 | v0.1 草案，待评审 |
 | 需求 | [Requirements](01-3gpp-rag-requirements.md) |
 | 验收 | [Test Case Spec](03-3gpp-rag-test-case-spec.md) |
-| 核对基线 | `feat/spec-rag-retrieval`，`be83b69` |
+| 核对基线 | `master`，`8beb2d9` |
 
 ## 1. 方案选择
 
@@ -24,11 +24,11 @@
 追踪 **R-02**。修改 `ingestion/spec_watcher.py`，复用现有 `SpecVersion`、下载器和事件生成函数。
 
 1. 在 outbox 库增加 `pending_versions`，按 `(spec_id, release)` 唯一，保存选定的完整版本、归档名和官方 URL。首次选择当前 Release 最新版本，后续选择已发布版本以上的版本，按数字元组排序。
-2. 先提交待处理记录，再调用下载器。重启优先恢复已保存的待处理项。如果本地归档和解压记录已经校验，直接复用。恢复时使用保存的版本信息，即使新的目录列表省略了该版本。
-3. 归档校验后，在同一 outbox 事务写入唯一的事件并移除待处理记录。任一步失败时保留可重试状态。某个规范与 Release 的待处理项尚未处理完成时，保持该组的发布顺序。
+2. 先提交待处理记录，再调用下载器。每轮先按已保存的版本信息恢复待处理项，再拉取目录。已经校验的本地归档和解压记录直接复用。目录缺少旧版本或暂时不可访问时，已校验的归档仍能完成发布。待处理项恢复失败时，仅阻止同一规范与 Release 发现新版本。
+3. 归档校验后，在同一 outbox 事务写入唯一的事件并移除待处理记录。任一步失败时保留可重试状态。某个规范与 Release 的待处理项尚未处理完成时，保持该组的发布顺序。验证见 TC-02 至 TC-04。
 
 ### D-02 保留 Webhook 协议
-追踪 **R-01、R-03**。保留 `spec.version.available` 和 schema v1，保留由 `spec_id@version:archive_sha256` 计算的 `event_id`。现有客户端仍能投递与接收。inbox 唯一键负责去重，已有 `pending` 行纳入 worker 扫描。数据库变更采用向前兼容的可重复迁移。
+追踪 **R-01、R-03**。保留 `spec.version.available` 和 schema v1，保留由 `spec_id@version:archive_sha256` 计算的 `event_id`。现有客户端仍能投递与接收。inbox 唯一键负责去重，已有 `pending` 行纳入 worker 扫描。数据库变更采用向前兼容的可重复迁移。PR 1 增加 TC-05、TC-06 的回环测试，覆盖签名校验和回执丢失后的重投。
 
 ## 3. 自动索引与启用
 
