@@ -77,8 +77,16 @@ watcher 首次运行时选取指定 Release 的最新归档，后续按版本升
 
 ```bash
 python3 -m unittest discover -s tests -p test_spec_rag.py -v
-python3 -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v
 ```
+
+在仓库根目录的 WSL 终端启用推送前测试：
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
+启用后，`git push` 会测试待推送的分支提交。测试失败时推送终止。
 
 - 真实样本使用 TS 23.502 V17.15.0，ZIP 大小为 13,004,821 字节。WSL 验收生成 859 条索引记录，精确查询命中目标条款，DOCX SHA256 与基准清单一致。见[归档基准清单](5GC_Agent_3GPP_SpecSync_v0.1/docs/benchmarks/3gpp_smoke_manifest.json)。
 - 三项条款检索测试覆盖引用字段、重复入库、版本隔离，以及校验失败后保留旧索引。见[条款检索说明](5GC_Agent_3GPP_SpecSync_v0.1/docs/SPEC_RAG.md)。

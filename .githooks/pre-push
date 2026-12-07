@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Run the regression suite against the commits being pushed."""
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+
+PROJECT = "5GC_Agent_3GPP_SpecSync_v0.1"
+
+
+def test_commit(oid):
+    with tempfile.TemporaryDirectory(prefix="3gpp-pre-push-") as directory:
+        root = Path(directory)
+        archive = root / "commit.zip"
+        source = root / "source"
+        subprocess.run(
+            ["git", "archive", "--format=zip", f"--output={archive}", oid],
+            check=True,
+        )
+        with ZipFile(archive) as tree:
+            tree.extractall(source)
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v"],
+            cwd=source / PROJECT,
+        ).returncode
+
+
+def main():
+    tested = set()
+    for line in sys.stdin:
+        local_ref, oid, remote_ref, _ = line.split()
+        if local_ref == "(delete)" or not remote_ref.startswith("refs/heads/") or oid in tested:
+            continue
+
+        print(f"pre-push: running tests for {remote_ref} at {oid[:12]}", file=sys.stderr)
+        try:
+            status = test_commit(oid)
+        except (OSError, BadZipFile, subprocess.CalledProcessError) as exc:
+            print(f"pre-push: could not run the test suite: {exc}", file=sys.stderr)
+            return 1
+        if status:
+            print(f"pre-push: tests failed for {remote_ref}. Push cancelled.", file=sys.stderr)
+            return 1
+        tested.add(oid)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
