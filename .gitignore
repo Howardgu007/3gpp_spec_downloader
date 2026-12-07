@@ -1,0 +1,7 @@
+/data/
+/5GC_Agent_3GPP_SpecSync_v0.1/data/
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
