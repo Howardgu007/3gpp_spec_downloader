@@ -180,11 +180,13 @@ def query_clauses(conn: sqlite3.Connection, spec: str, version: str, query: str,
         )
     else:
         expression = " AND ".join(f'"{term}"' for term in terms)
+        title_query = " ".join(query.split())
         hits = conn.execute(
             f"""SELECT {HIT_COLUMNS}, snippet(clauses, 1, '', '', ' … ', 32) AS excerpt
                 FROM clauses WHERE clauses MATCH ? AND spec_id=? AND version=?
-                ORDER BY bm25(clauses, 3.0, 1.0), clause, document, rowid LIMIT ?""",
-            (expression, spec, version, limit),
+                ORDER BY CASE WHEN title = ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                         bm25(clauses, 3.0, 1.0), clause, document, rowid LIMIT ?""",
+            (expression, spec, version, title_query, limit),
         )
     return [dict(hit) for hit in hits]
 

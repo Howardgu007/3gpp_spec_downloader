@@ -61,7 +61,11 @@ def verify_regressions(conn: sqlite3.Connection, entry: SpecVersion, source: dic
                 for hit in hits
             )
         if not matched:
-            raise ValueError(f"Regression {case['id']} failed for {entry.spec_id}@{entry.version}")
+            actual = [hit["clause"] for hit in hits]
+            raise ValueError(
+                f"Regression {case['id']} failed for {entry.spec_id}@{entry.version}. "
+                f"Top {case['top_k']} clauses: {actual}"
+            )
 
         for hit in hits:
             if (

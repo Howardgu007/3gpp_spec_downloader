@@ -101,8 +101,9 @@ git config --local core.hooksPath .githooks
 - 三项条款检索测试覆盖引用字段、重复入库、版本隔离，以及校验失败后保留旧索引。见[条款检索说明](5GC_Agent_3GPP_SpecSync_v0.1/docs/SPEC_RAG.md)。
 - 归档同步与签名 Webhook 的历史 Linux 验收见[同步验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/benchmarks/SPEC_SYNC_TEST_RESULTS.md)。
 
+**自动索引验收**。TS 23.502 V17.15.0 已在 WSL 经签名投递、候选回归和活动查询完成 TC-18。命中目标条款，索引共 859 条。[验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/specs/03-3gpp-rag-test-case-spec.md#tc-18-官方样本证据)
+
 ## 后续计划
 
 - 补充真实规范的关键词命中、无匹配查询和跨版本回归。
-- 在 WSL 完成自动索引的真实 HTTP 回环和官方样本验收。
 - 增加 MCP 查询服务，为 free5GC 排障 Agent 提供带版本的规范引用。

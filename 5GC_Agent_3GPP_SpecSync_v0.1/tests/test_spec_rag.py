@@ -1,14 +1,15 @@
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
-from ingestion.download_specs import load_json, manifest_path, sha256, spec_dir, write_json
+from ingestion.download_specs import SpecVersion, load_json, manifest_path, sha256, spec_dir, write_json
 from spec_rag.__main__ import index_version, main, search_version
+from spec_rag.index import open_index, replace_clauses
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -100,6 +101,25 @@ class RagTests(unittest.TestCase):
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["version"], version)
             self.assertIn(marker, hits[0]["excerpt"])
+
+    def test_keyword_search_promotes_exact_title_when_bm25_favors_mentions(self):
+        version = "17.15.0"
+        entry = SpecVersion(self.spec, version, "23502-hf0.zip", spec_dir(self.spec) + "23502-hf0.zip")
+        source = (self.spec, entry.release, version, entry.source_url, "23502-hf0.docx", "a" * 64)
+        exact = ("General Registration", "The UE may use either access. " * 180, "4.2.2.2.2", *source)
+        mentions = [
+            (f"Registration variant {i}", "The general registration request applies. " * 4, f"4.8.{i}", *source)
+            for i in range(1, 8)
+        ]
+        with closing(open_index(self.root)) as conn, conn:
+            replace_clauses(conn, entry, [exact, *mentions])
+
+        hits = search_version(self.root, self.spec, version, "  GENERAL   registration  ", 5)
+        self.assertEqual(hits[0]["clause"], exact[2])
+        self.assertEqual(len(hits), 5)
+        other_query = search_version(self.root, self.spec, version, "registration request", 5)
+        self.assertEqual(len(other_query), 5)
+        self.assertNotIn(exact[2], [hit["clause"] for hit in other_query])
 
     def test_failed_refresh_keeps_the_previous_version_searchable(self):
         document = self.prepare_version("17.15.0", "hf0", "Alpha")
