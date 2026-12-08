@@ -149,3 +149,20 @@ python3 -B -m spec_rag --root "$DATA_ROOT" search --spec 23.502 --release 17 --a
 ```
 
 在此前未批准任何较新版本的数据目录中，活动查询应返回 V17.15.0、目标条款和基准清单中的 DOCX SHA256。已有较新活动版本时，按完整版本查询 V17.15.0 核对历史引用。
+
+## 阶段 4A 契约与联调
+
+| 用例 | 执行与预期 |
+| --- | --- |
+| MCP-T01 | SDK 客户端列出唯一工具，检查只读注解和输入、输出 Schema |
+| MCP-T02 | 固定 V17.15.0 按编号查询。对照 CLI，官方 smoke 额外核对归档 URL 与 DOCX SHA-256 |
+| MCP-T03 | 活动 Release 17 关键词查询，目标条款出现在 Top 5，响应给出实际版本 |
+| MCP-T04 | 有效无结果、未索引版本与无活动 Release 分别返回空列表与对应错误 |
+| MCP-T05 | 混合 scope、缺字段、非法规范号、布尔整数、空白、过长查询及超限条数均被拒绝。索引与 inbox 文件核对 |
+| MCP-T06 | 数据根目录缺失、空库或损坏库返回 `INDEX_UNAVAILABLE`。不允许的 Origin 返回 HTTP 403 |
+| MCP-T07 | 候选版提交前并发返回同一个旧快照，提交后活动版更新，旧版按固定版本仍可复查 |
+| MCP-T08 | SQLite 排他锁有界失败，应用重启后可重试，速率超限返回可重试错误 |
+
+在安装 MCP 依赖的环境运行 `python3 -B -m unittest discover -s tests_mcp -v`。这些用例使用 SDK 客户端通过进程内 ASGI 调用真实 HTTP 路由。真实 TCP 回环和官方样本验收使用另一个进程运行 `python3 -B -m spec_rag.mcp_smoke`。
+
+**已执行记录（2026-12-08，北京时间）**。基于官方 Python SDK 2.3.0，进程内 ASGI 路由的 7 项 MCP 测试通过。在同一路由上用官方 TC-18 索引完成工具发现、固定版、活动版和负向验收。协议为 2026-07-28，V17.15.0 的 4.2.2.2.2 精确命中，关键词排第 1，文档 SHA-256 与清单一致。随后在 WSL 用两个独立进程通过 Streamable HTTP 完成同一官方样本的 TCP 回环验收。工具为 `search_3gpp_clauses`，`empty_result_and_errors` 为 PASS。归档为 23502-hf0.zip，DOCX SHA-256 为 `7525655589b2afbf913a3194f9970b01989d35eeca26250266ddf155370499ba`。

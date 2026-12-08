@@ -24,3 +24,38 @@ python3 -m spec_rag --root "$root" search --spec 23.502 --version 17.15.0 --quer
 ```bash
 python3 -m unittest discover -s tests -p test_spec_rag.py -v
 ```
+
+## 本机 MCP 查询（阶段 4A）
+
+服务提供只读工具 `search_3gpp_clauses`，默认入口为 `http://127.0.0.1:8765/mcp`。启动参数 `--root` 指向 worker 使用的数据根目录。依赖单独安装，原有 CLI 可继续使用 Python 标准库运行。
+
+在 WSL 的 `5GC_Agent_3GPP_SpecSync_v0.1` 目录执行。用已完成 TC-18 的数据根目录验证官方样本。
+
+```bash
+# 若 Ubuntu 缺少 ensurepip，先安装与系统解释器对应的 venv 包，例如 python3.12-venv。
+MCP_VENV="$HOME/.venvs/3gpp-mcp"
+python3 -m venv "$MCP_VENV" &&
+"$MCP_VENV/bin/python" -m pip install -r requirements-mcp.txt &&
+"$MCP_VENV/bin/python" -B -m spec_rag.mcp_server --root "$DATA_ROOT"
+```
+
+在第二个终端进入同一目录，使用相同的虚拟环境运行客户端。
+
+```bash
+"$HOME/.venvs/3gpp-mcp/bin/python" -B -m spec_rag.mcp_smoke
+```
+
+Smoke 使用官方 SDK 和 Streamable HTTP，要求数据根目录的 Release 17 活动版为 `17.15.0`。它验证工具发现、两个版本范围、引用哈希、空结果和错误语义。普通 MCP 客户端可连接同一 URL，调用参数示例如下。
+
+```json
+{"spec_id":"23.502","scope":{"mode":"version","version":"17.15.0"},"query":"4.2.2.2.2","limit":1}
+```
+
+活动版本范围写为 `{"mode":"active","release":17}`。成功结果的 `structuredContent` 包含 `schema_version`、`spec_id`、`release`、`resolved_version` 和 `hits`。单次调查首次取得活动版后，用返回的完整版本固定后续查询。各命中包含规范号、条款、标题、摘录、官方归档 URL、DOCX 名和 SHA-256。工具错误的调用结果设置 `isError`，正常空结果的 `hits` 为 `[]`。
+
+评审运行命令。
+
+```bash
+python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests_mcp -v
+```

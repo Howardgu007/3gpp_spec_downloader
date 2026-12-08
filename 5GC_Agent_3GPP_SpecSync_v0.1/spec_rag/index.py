@@ -5,6 +5,7 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from time import monotonic
 
 from ingestion.download_specs import SpecVersion, extracted_ok, load_json, manifest_path, sha256
 from .docx import CLAUSE_ID, parse_docx
@@ -37,6 +38,18 @@ HIT_COLUMNS = "spec_id, release, version, clause, title, source_url, document, d
 
 class SourcePending(ValueError):
     """The watcher has yet to finish the artifact manifest."""
+
+
+class IndexUnavailable(ValueError):
+    """The clause database is missing or does not contain an index."""
+
+
+class VersionNotIndexed(ValueError):
+    """The requested full version has no indexed clauses."""
+
+
+class NoActiveVersion(ValueError):
+    """The requested Release has no approved active version."""
 
 
 def index_path(root: Path) -> Path:
@@ -159,10 +172,15 @@ def index_version(root: Path, spec: str, version: str) -> dict:
     return {"spec_id": spec, "release": entry.release, "version": version, "clauses": count}
 
 
-def query_clauses(conn: sqlite3.Connection, spec: str, version: str, query: str, limit: int) -> list[dict]:
+def search_terms(query: str) -> list[str]:
     terms = list(dict.fromkeys(TERMS.findall(query.casefold())))
     if not 1 <= len(terms) <= 32:
         raise ValueError("Search requires between 1 and 32 distinct terms")
+    return terms
+
+
+def query_clauses(conn: sqlite3.Connection, spec: str, version: str, query: str, limit: int) -> list[dict]:
+    terms = search_terms(query)
     if not 1 <= limit <= 50:
         raise ValueError("Limit must be between 1 and 50")
 
@@ -170,7 +188,7 @@ def query_clauses(conn: sqlite3.Connection, spec: str, version: str, query: str,
         "SELECT 1 FROM clauses WHERE spec_id=? AND version=? LIMIT 1", (spec, version)
     ).fetchone()
     if exists is None:
-        raise ValueError(f"Version is not indexed: {spec}@{version}")
+        raise VersionNotIndexed(f"Version is not indexed: {spec}@{version}")
     if CLAUSE_ID.fullmatch(query.strip()):
         hits = conn.execute(
             f"""SELECT {HIT_COLUMNS}, substr(body, 1, 700) AS excerpt
@@ -191,12 +209,25 @@ def query_clauses(conn: sqlite3.Connection, spec: str, version: str, query: str,
     return [dict(hit) for hit in hits]
 
 
-def open_reader(root: Path) -> sqlite3.Connection:
+def open_reader(root: Path, *, max_seconds: float | None = None) -> sqlite3.Connection:
     database = index_path(root)
     if not database.is_file():
-        raise ValueError("Clause index missing; run index first")
-    conn = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+        raise IndexUnavailable("Clause index missing; run index first")
+    deadline = monotonic() + max_seconds if max_seconds is not None else None
+    timeout = 5.0 if max_seconds is None else min(0.25, max_seconds)
+    conn = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
     conn.row_factory = sqlite3.Row
+    if deadline is not None:
+        conn.set_progress_handler(lambda: monotonic() >= deadline, 1000)
+        try:
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='clauses'"
+            ).fetchone()
+            if table is None:
+                raise IndexUnavailable("Clause index schema missing")
+        except (sqlite3.Error, IndexUnavailable):
+            conn.close()
+            raise
     return conn
 
 
@@ -207,23 +238,27 @@ def active_version(conn: sqlite3.Connection, spec: str, release: int) -> str | N
     return row["version"] if row is not None else None
 
 
-def search_version(root: Path, spec: str, version: str, query: str, limit: int) -> list[dict]:
-    with closing(open_reader(root)) as conn:
+def search_version(
+    root: Path, spec: str, version: str, query: str, limit: int, *, max_seconds: float | None = None,
+) -> list[dict]:
+    with closing(open_reader(root, max_seconds=max_seconds)) as conn:
         return query_clauses(conn, spec, version, query, limit)
 
 
-def search_active(root: Path, spec: str, release: int, query: str, limit: int) -> dict:
+def search_active(
+    root: Path, spec: str, release: int, query: str, limit: int, *, max_seconds: float | None = None,
+) -> dict:
     missing = f"No active version for {spec} Release {release}"
     if not index_path(root).is_file():
-        raise ValueError(missing)
-    with closing(open_reader(root)) as conn, conn:
+        raise IndexUnavailable(missing)
+    with closing(open_reader(root, max_seconds=max_seconds)) as conn, conn:
         conn.execute("BEGIN")
         has_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='active_versions'"
         ).fetchone()
         version = active_version(conn, spec, release) if has_table else None
         if version is None:
-            raise ValueError(missing)
+            raise NoActiveVersion(missing)
         return {
             "spec_id": spec, "release": release, "version": version,
             "hits": query_clauses(conn, spec, version, query, limit),

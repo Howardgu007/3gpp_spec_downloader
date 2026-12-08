@@ -101,3 +101,15 @@ worker 默认从 `tests/golden/` 读取用例集，可通过 `--golden-dir` 指�
 ## 8. 本机 Webhook 直连
 
 关联 D-02、R-03、TC-20。WSL 推送前回归曾收到 HTTP 500，测试预期为 401。受控代理复现表明，默认 urllib opener 可将环回请求发给代理。可以在 shell 中维护 NO_PROXY，也可以由发送端针对本机目标显式设置空代理处理器。采用后者，本机签名请求始终直连，外部 HTTPS 沿用现有代理配置，现有签名和拒绝重定向的规则继续适用。如后续增加需要代理的本机隧道场景，再评估是否提供显式传输配置。
+
+## 阶段 4A 实现选型
+
+| 决策 | 选型依据 |
+| --- | --- |
+| MCP Python SDK `2.3.0` | 固定可复验的 SDK 版本，用内置工具发现、结构化输出 Schema 和 Streamable HTTP 协议实现。依赖单列为 `requirements-mcp.txt` |
+| 本地无状态 Streamable HTTP | 单个调用可独立完成，客户端从另一进程连接固定 URL。只绑定 `127.0.0.1`，HTTP 层检查 Host、Origin 和请求体上限 |
+| 复用现有 SQLite 检索 | `search_version()` 与 `search_active()` 保留相同排序与引用语义。活动版仍在同一个读事务内完成指针解析和查询。读取使用 `mode=ro` |
+| 有界读取 | 单进程最多 4 个在途搜索，20 个突发令牌，每分钟补充 120 个。SQLite 锁等待最多 250 ms，执行超过约 2 s 时由进度回调中断。线程池执行检索，工具日志记录请求标识、版本、耗时和结果状态 |
+| 稳定的可恢复错误 | 找不到完整版本返回 `VERSION_NOT_INDEXED`，无活动版为 `NO_ACTIVE_VERSION`，无法读取库为 `INDEX_UNAVAILABLE`。忙锁、超时和容量超限通过 `TEMPORARILY_UNAVAILABLE` 暴露。调用方可在相同范围内重试 |
+
+输出契约版本固定为 `schema_version=1`。输入用判别联合校验 `scope.mode`。SQLite 范围和错误实现见 `spec_rag/index.py`，MCP 装配和独立客户端分别在 `spec_rag/mcp_server.py` 和 `spec_rag/mcp_smoke.py`。
