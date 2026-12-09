@@ -166,3 +166,11 @@ python3 -B -m spec_rag --root "$DATA_ROOT" search --spec 23.502 --release 17 --a
 在安装 MCP 依赖的环境运行 `python3 -B -m unittest discover -s tests_mcp -v`。这些用例使用 SDK 客户端通过进程内 ASGI 调用真实 HTTP 路由。真实 TCP 回环和官方样本验收使用另一个进程运行 `python3 -B -m spec_rag.mcp_smoke`。
 
 **已执行记录（2026-12-08，北京时间）**。基于官方 Python SDK 2.3.0，进程内 ASGI 路由的 7 项 MCP 测试通过。在同一路由上用官方 TC-18 索引完成工具发现、固定版、活动版和负向验收。协议为 2026-07-28，V17.15.0 的 4.2.2.2.2 精确命中，关键词排第 1，文档 SHA-256 与清单一致。随后在 WSL 用两个独立进程通过 Streamable HTTP 完成同一官方样本的 TCP 回环验收。工具为 `search_3gpp_clauses`，`empty_result_and_errors` 为 PASS。归档为 23502-hf0.zip，DOCX SHA-256 为 `7525655589b2afbf913a3194f9970b01989d35eeca26250266ddf155370499ba`。
+
+## Docker 冒烟
+
+| 用例 | 验收标准 | 当前证据 |
+| --- | --- | --- |
+| **TC-22 空卷启动**（R-10） | `deploy/smoke.sh` 创建隔离卷，以官方 V17.15.0 访问活动版，并命中 `4.2.2.2.2` | 使用留存官方归档完成空目录 bootstrap 与复用验证。Docker 实跑受 Linux 引擎连接阻断 |
+| **TC-23 查询重建**（R-11） | 保留命名卷，仅替换查询容器，再次通过现有 MCP 冒烟 | Compose 配置检查通过。Docker 实跑待补 |
+| **TC-24 访问和回滚**（R-11） | 宿主回环可访问，只有查询端口公开到回环，数据挂载为只读。现有合成回归失败测试保留旧活动版本 | Compose 配置检查和合成 worker 回滚测试通过。Docker 实跑待补 |

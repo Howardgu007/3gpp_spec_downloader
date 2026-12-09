@@ -1,1 +1,2 @@
 .githooks/pre-push text eol=lf
+deploy/smoke.sh text eol=lf

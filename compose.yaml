@@ -1,0 +1,35 @@
+x-spec-image: &spec-image
+  image: 3gpp-spec-query:local
+  build: .
+
+services:
+  bootstrap:
+    <<: *spec-image
+    command: ["python", "-m", "deploy.bootstrap"]
+    volumes:
+      - spec-data:/var/lib/spec-sync
+
+  query:
+    <<: *spec-image
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      SPEC_MCP_PORT: "${SPEC_MCP_PORT:-8765}"
+    ports:
+      - "127.0.0.1:${SPEC_MCP_PORT:-8765}:${SPEC_MCP_PORT:-8765}"
+    volumes:
+      - spec-data:/var/lib/spec-sync:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ['SPEC_MCP_PORT'])), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  spec-data:

@@ -103,7 +103,13 @@ git config --local core.hooksPath .githooks
 
 **自动索引验收**。TS 23.502 V17.15.0 已在 WSL 经签名投递、候选回归和活动查询完成 TC-18。命中目标条款，索引共 859 条。[验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/specs/03-3gpp-rag-test-case-spec.md#tc-18-官方样本证据)
 
+## 关联仓库
+
+混合检索（稠密向量 + Milvus + RRF 融合）与条款级检索评测在配套仓库
+[`Howardgu007/5GC_troubleshooting_agent`](https://github.com/Howardgu007/5GC_troubleshooting_agent) 中，
+包含 50 题条款级评测集与评测脚本。本仓库负责版本化下载、SQLite FTS5 索引、MCP 查询服务与版本治理。
+
 ## 后续计划
 
 - 补充真实规范的关键词命中、无匹配查询和跨版本回归。
-- 增加 MCP 查询服务，为 free5GC 排障 Agent 提供带版本的规范引用。
+- 扩大规范覆盖（当前验证集中在 TS 23.502 单规范单版本）。
