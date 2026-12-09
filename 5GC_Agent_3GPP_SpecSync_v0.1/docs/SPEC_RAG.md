@@ -59,3 +59,25 @@ Smoke 使用官方 SDK 和 Streamable HTTP，要求数据根目录的 Release 17
 python3 -B -m unittest discover -s tests -v
 python3 -B -m unittest discover -s tests_mcp -v
 ```
+
+## Docker 本地演示
+
+从仓库根目录在 WSL 运行。需要可用的 Docker Linux 引擎、Docker Compose，以及首次构建和初始化所需的网络。已有本机 MCP 使用 8765 时，可以在启动前设置 `SPEC_MCP_PORT=8766`。
+
+```bash
+docker version
+docker compose up --build -d --wait --wait-timeout 420 query
+docker compose exec -T query python -m spec_rag.mcp_smoke
+```
+
+一次性 `bootstrap` 将固定的 TS 23.502 V17.15.0 下载到命名卷，核对 ZIP 和 DOCX 的基准 SHA-256，再通过现有 inbox、worker 和 golden 用例批准。容器重建可复用已校验的索引和归档。镜像构建上下文限定为代码、测试和基准元数据。
+
+`query` 容器以非 root 用户运行，只读挂载同一数据卷。本机入口为 `http://127.0.0.1:8765/mcp`，仅发布查询端口。修改端口后，给 smoke 命令附上 `--url http://127.0.0.1:<端口>/mcp`。独立的公网演示入口将在后续交付，并限制输出字段。
+
+运行容器冒烟。它使用一个独立的 Compose 项目和数据卷，默认宿主端口为 18765，运行结束清理其测试容器和数据卷。测试包含冷启动、查询容器重建、宿主回环访问和候选回归失败保护。
+
+```bash
+bash deploy/smoke.sh
+```
+
+停止日常演示时使用 `docker compose down`，命名卷会保留。

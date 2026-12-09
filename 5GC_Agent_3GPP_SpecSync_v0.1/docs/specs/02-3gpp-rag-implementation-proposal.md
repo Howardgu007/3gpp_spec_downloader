@@ -113,3 +113,9 @@ worker 默认从 `tests/golden/` 读取用例集，可通过 `--golden-dir` 指�
 | 稳定的可恢复错误 | 找不到完整版本返回 `VERSION_NOT_INDEXED`，无活动版为 `NO_ACTIVE_VERSION`，无法读取库为 `INDEX_UNAVAILABLE`。忙锁、超时和容量超限通过 `TEMPORARILY_UNAVAILABLE` 暴露。调用方可在相同范围内重试 |
 
 输出契约版本固定为 `schema_version=1`。输入用判别联合校验 `scope.mode`。SQLite 范围和错误实现见 `spec_rag/index.py`，MCP 装配和独立客户端分别在 `spec_rag/mcp_server.py` 和 `spec_rag/mcp_smoke.py`。
+
+## 本地 Docker 交付
+
+**D-08 固定样本和命名卷**。对应 R-10、R-11。当前部署面向单机演示和可复跑验收。使用一个 Python 3.12 slim 镜像，通过一次性 bootstrap 复用现有下载、入箱和审批流程。下载后的归档和 SQLite 持久化到同一命名卷。初始化完成才启动查询。也可提前拷贝制好的数据库，但那样会跳过首次启动时核对官网归档与基准的路径。
+
+查询容器沿用现有 MCP 应用，容器内监听镜像网络接口。Compose 只绑定宿主回环，查询文件系统和数据卷只读。首个 PR 的验证目标为本机容器交付。公网演示入口另行验证 HTTPS、限流和返回字段。
