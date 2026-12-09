@@ -1,115 +1,96 @@
 # 3GPP Spec Downloader & Clause Retrieval
 
-从 3GPP 官方归档下载指定 Release 和版本的规范，校验并解压 ZIP，将 DOCX 建成可按版本查询的条款索引。检索结果返回条款号、原文摘录和归档地址，便于在分析 5G 核心网流程时回查证据。
+A **versioned 3GPP specification service**: subscribe to official Release-17 specs,
+validate every download, index clauses into SQLite FTS5, gate each new version behind a
+golden regression suite, and expose versioned clause search over **MCP**.
 
-**已验证的示例**是在 WSL 上下载 TS 23.502 V17.15.0，生成 **859 条索引记录**，精确检索到 **4.2.2.2.2 General Registration**。
+Every retrieved clause carries full provenance — `spec_id / release / version / clause /
+document / document_sha256 / source_url` — so downstream agents can audit what they cite.
 
-## 快速开始
+## Architecture
 
-需要 Python 3.10+，其 SQLite 需要支持 FTS5。项目使用 Python 标准库。以下命令适用于 Linux 和 WSL，首次下载需要访问 3GPP 官方归档。
+```mermaid
+flowchart TD
+    A["3GPP official archive"] --> B["Watcher<br/>poll & select version"]
+    B --> C["Download & validate<br/>ZIP CRC / SHA-256 / path"]
+    C --> D["Outbox<br/>version event"]
+    D --> E["HMAC-signed Webhook<br/>(±300s window)"]
+    E --> F["Subscriber inbox<br/>verify signature + dedupe"]
+    F --> G["Worker<br/>parse DOCX → clauses"]
+    G --> H[("SQLite FTS5<br/>clauses")]
 
-在包含本 README 的仓库根目录运行。源码保留在仓库中，下载文件和索引写入用户数据目录。
+    H --> I{"Golden regression"}
+    I -->|"pass"| J["Approve + activate version"]
+    I -->|"fail"| K["Keep previous active version"]
+
+    J --> L["MCP server<br/>search_3gpp_clauses"]
+    K --> L
+    L --> M["Client<br/>exact clause / keyword / active version"]
+```
+
+## Pipeline stages
+
+| Stage | Responsibility |
+| --- | --- |
+| **Subscribe** | Poll a spec + release, select versions (highest first, then ascending), persist a fixed-version schedule. |
+| **Download & validate** | Resume with `Range`/`If-Range`, check ZIP CRC + boundary paths + per-file SHA-256, keep a manifest for re-verification. |
+| **Deliver** | Persist a version event to an outbox, deliver via an HMAC-signed webhook (timestamp + body), dedupe by `event_id` in the inbox for at-least-once idempotency. |
+| **Index** | Parse DOCX headings → numbered clauses (plus simple tables) into SQLite FTS5. |
+| **Query** | Exact clause-number lookup (`COLLATE NOCASE`) or keyword FTS5 (`MATCH`, title-first, BM25 3.0/1.0). |
+| **Publish** | Worker re-verifies the source, builds a *candidate* index, runs the golden regression suite inside one transaction, then commits `approved_versions` and the `active_versions` pointer — or rolls back and keeps the old active version. |
+| **Serve** | `search_3gpp_clauses` over MCP (Streamable HTTP), with `version` and `active` scopes and structured errors. |
+
+## Version governance
+
+- A new version only becomes *active* after its candidate index passes the golden
+  regression suite; on failure the previous active version keeps serving.
+- Historical versions remain queryable by full version.
+- Reads of the active pointer and its clauses share one SQLite transaction, so a request
+  never sees a half-switched version.
+
+## Repository layout
+
+```
+5GC_Agent_3GPP_SpecSync_v0.1/
+  ingestion/     downloader, version watcher, webhook subscriber
+  spec_rag/      DOCX clause parser, FTS5 index & query, worker, gate, MCP server
+  tests/         download / subscription / retrieval tests (+ golden suites)
+  docs/          requirement, implementation and test-case specs
+deploy/          Dockerfile, compose.yaml, bootstrap, serve, smoke
+.githooks/       pre-push regression runner
+```
+
+## Getting started
+
+Python 3.10+ with SQLite FTS5. First run needs access to the 3GPP archive.
 
 ```bash
 cd 5GC_Agent_3GPP_SpecSync_v0.1
 data_root="$HOME/.local/share/3gpp-rag"
 
 python3 -m ingestion.download_specs --root "$data_root" download \
-  --spec 23.502 --release 17 --version 17.15.0 &&
-python3 -m spec_rag --root "$data_root" index \
-  --spec 23.502 --version 17.15.0 &&
+  --spec 23.502 --release 17 --version 17.15.0
+python3 -m spec_rag --root "$data_root" index --spec 23.502 --version 17.15.0
 python3 -m spec_rag --root "$data_root" search \
   --spec 23.502 --version 17.15.0 --query '4.2.2.2.2'
 ```
 
-预期结果包含 `spec_id` = `23.502`、`release` = `17`、`version` = `17.15.0`、`clause` = `4.2.2.2.2` 和 `title` = `General Registration`，并带有 `excerpt`、`source_url`、`document` 和 `document_sha256`。
+Verified sample: TS 23.502 V17.15.0 → **859 index records**, exact hit on
+`4.2.2.2.2 General Registration`.
 
-英文关键词查询示例：
-
-```bash
-python3 -m spec_rag --root "$data_root" search \
-  --spec 23.502 --version 17.15.0 --query 'registration request' --limit 5
-```
-
-## 下载、检索和订阅
-
-| 能力 | 当前实现 |
-| --- | --- |
-| 归档下载 | 按 Release 或具体版本选择官方 ZIP。支持生成固定版本计划、带校验器的续传、ZIP CRC 检查、安全解压和 SHA256 校验。 |
-| 条款索引 | 读取下载清单并复核解压文件，解析有显式编号的 DOCX 标题、正文和简单表格。重建时按规范和版本替换索引，保留其他版本。 |
-| 条款检索 | 通过 SQLite FTS5 匹配英文词项，或按完整条款号精确查询。查询须指定规范号及完整版本，或显式选择指定 Release 的活动版本。 |
-| 版本订阅 | 轮询指定 Release，归档校验后将版本事件写入 SQLite outbox。可按订阅者投递 HMAC 签名的 Webhook，由 SQLite inbox 按事件 ID 去重。 |
-| 自动索引 | Worker 从 inbox 取出版本，核验语料并运行回归，通过后更新活动版本。固定版本检索仍可查询历史版本。 |
-
-| 流程 | 步骤 |
-| --- | --- |
-| 固定版本检索 | 官方归档 → 下载、校验与解压 → DOCX 和下载清单 → 按版本建立 SQLite FTS5 索引 → 条款查询与引用 |
-| 版本订阅 | Release 轮询 → 下载、校验与解压 → 版本事件 outbox → 签名 Webhook → 订阅 inbox |
-
-从快速开始所在目录运行以下命令，可查看可用版本、校验已有下载或检查订阅事件：
-
-```bash
-python3 -m ingestion.download_specs --root "$data_root" list \
-  --spec 23.502 --release 17
-python3 -m ingestion.download_specs --root "$data_root" verify
-python3 -m ingestion.spec_watcher --root "$data_root" watch \
-  --spec 23.502 --release 17 --once
-python3 -m ingestion.spec_watcher --root "$data_root" events
-```
-
-watcher 首次运行时选取指定 Release 的最新归档，后续按版本升序处理更新。它与上面的固定版本检索可以各自运行。签名事件成功进入 inbox 后，可在同一数据根目录运行 `worker --once` 批量建索引。活动查询只选择经回归批准的版本。
-
-```bash
-python3 -m spec_rag --root "$data_root" worker --once
-python3 -m spec_rag --root "$data_root" search \
-  --spec 23.502 --release 17 --active --query '4.2.2.2.2'
-```
-
-默认提供 TS 23.502 V17.15.0 的用例集。新增版本须有适用的回归用例集。缺少用例集或断言失败时，worker 记录原因并保留原活动版本。修复后可用 `worker --once --retry-event <事件ID>` 重试。
-
-## 目录与数据
-
-| 位置 | 用途 |
-| --- | --- |
-| `5GC_Agent_3GPP_SpecSync_v0.1/ingestion/` | 下载器、版本 watcher 和 Webhook 接收端 |
-| `5GC_Agent_3GPP_SpecSync_v0.1/spec_rag/` | DOCX 条款解析、版本索引和查询 CLI |
-| `5GC_Agent_3GPP_SpecSync_v0.1/tests/` | 下载、订阅和条款检索测试 |
-| `$data_root/data/raw/3gpp/` | 规范 ZIP 和解压文件 |
-| `$data_root/data/manifests/` | 下载清单、事件 outbox 和订阅 inbox |
-| `$data_root/data/index/spec_clauses.sqlite3` | 本地条款索引 |
-
-原始规范从官方站点获取。下载件、SQLite 数据库和本地密钥放在运行数据目录或本地环境配置中。
-
-## 测试与验收
-
-在源码子目录执行。全量测试包含真实 HTTP 回环用例，运行环境须允许连接 `127.0.0.1`。
+## Testing
 
 ```bash
 python3 -m unittest discover -s tests -p test_spec_rag.py -v
-python3 -B -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v
 ```
 
-在仓库根目录的 WSL 终端启用推送前测试：
+## Related
 
-```bash
-git config --local core.hooksPath .githooks
-```
+Hybrid retrieval (dense vectors + RRF) and the clause-level evaluation benchmark live in
+the companion repository
+[`Howardgu007/5GC_troubleshooting_agent`](https://github.com/Howardgu007/5GC_troubleshooting_agent).
 
-启用后，`git push` 会测试待推送的分支提交。测试失败时推送终止。
+## License
 
-- 真实样本使用 TS 23.502 V17.15.0，ZIP 大小为 13,004,821 字节。WSL 验收生成 859 条索引记录，精确查询命中目标条款，DOCX SHA256 与基准清单一致。见[归档基准清单](5GC_Agent_3GPP_SpecSync_v0.1/docs/benchmarks/3gpp_smoke_manifest.json)。
-- 三项条款检索测试覆盖引用字段、重复入库、版本隔离，以及校验失败后保留旧索引。见[条款检索说明](5GC_Agent_3GPP_SpecSync_v0.1/docs/SPEC_RAG.md)。
-- 归档同步与签名 Webhook 的历史 Linux 验收见[同步验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/benchmarks/SPEC_SYNC_TEST_RESULTS.md)。
-
-**自动索引验收**。TS 23.502 V17.15.0 已在 WSL 经签名投递、候选回归和活动查询完成 TC-18。命中目标条款，索引共 859 条。[验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/specs/03-3gpp-rag-test-case-spec.md#tc-18-官方样本证据)
-
-## 关联仓库
-
-混合检索（稠密向量 + Milvus + RRF 融合）与条款级检索评测在配套仓库
-[`Howardgu007/5GC_troubleshooting_agent`](https://github.com/Howardgu007/5GC_troubleshooting_agent) 中，
-包含 50 题条款级评测集与评测脚本。本仓库负责版本化下载、SQLite FTS5 索引、MCP 查询服务与版本治理。
-
-## 后续计划
-
-- 补充真实规范的关键词命中、无匹配查询和跨版本回归。
-- 扩大规范覆盖（当前验证集中在 TS 23.502 单规范单版本）。
+[MIT](LICENSE)
