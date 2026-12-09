@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-需要 Python 3.10+，其 SQLite 需要支持 FTS5。项目使用 Python 标准库。以下命令适用于 Linux 和 WSL，首次下载需要访问 3GPP 官方归档。
+需要 Python 3.10+，其 SQLite 需要支持 FTS5。下载和 CLI 检索使用 Python 标准库，MCP 服务使用独立依赖。以下命令适用于 Linux 和 WSL，首次下载需要访问 3GPP 官方归档。
 
 在包含本 README 的仓库根目录运行。源码保留在仓库中，下载文件和索引写入用户数据目录。
 
@@ -67,6 +67,23 @@ python3 -m spec_rag --root "$data_root" search \
 
 默认提供 TS 23.502 V17.15.0 的用例集。新增版本须有适用的回归用例集。缺少用例集或断言失败时，worker 记录原因并保留原活动版本。修复后可用 `worker --once --retry-event <事件ID>` 重试。
 
+## MCP 查询
+
+在完成上面的索引后，从源码子目录安装服务依赖并启动本地 MCP：
+
+```bash
+python3 -m pip install -r requirements-mcp.txt
+python3 -m spec_rag.mcp_server --root "$data_root" --port 8765
+```
+
+服务地址为 `http://127.0.0.1:8765/mcp`，使用 Streamable HTTP，提供只读工具 `search_3gpp_clauses`。以下为工具参数，固定查询 TS 23.502 V17.15.0 的注册条款：
+
+```json
+{"spec_id":"23.502","scope":{"mode":"version","version":"17.15.0"},"query":"4.2.2.2.2","limit":1}
+```
+
+用 `{"mode":"active","release":17}` 查询指定 Release 的活动版本。返回值包含 `resolved_version`，每条命中都携带条款号、原文摘录、归档地址及 DOCX SHA-256。现有 [5GC 排障 Agent](https://github.com/Howardgu007/5GC_troubleshooting_agent/tree/master) 使用固定版本取证。
+
 ## 目录与数据
 
 | 位置 | 用途 |
@@ -103,7 +120,13 @@ git config --local core.hooksPath .githooks
 
 **自动索引验收**。TS 23.502 V17.15.0 已在 WSL 经签名投递、候选回归和活动查询完成 TC-18。命中目标条款，索引共 859 条。[验收记录](5GC_Agent_3GPP_SpecSync_v0.1/docs/specs/03-3gpp-rag-test-case-spec.md#tc-18-官方样本证据)
 
-## 后续计划
+## 联合验收与后续工作
 
-- 补充真实规范的关键词命中、无匹配查询和跨版本回归。
-- 增加 MCP 查询服务，为 free5GC 排障 Agent 提供带版本的规范引用。
+| 范围 | 已验证 |
+| --- | --- |
+| Release 17 条款与 MCP | TS 23.502 V17.15.0 的 859 条验收记录和 TC-18 通过。联合项目已对 14 份 AMF 及周边规范完成本地索引，覆盖 6,043 条 SQLite 记录和 6,897 个向量片段，验收包含 42 项条款回归和 28 次 MCP 固定版及活动版查询。 |
+| Release 16 历史版本发布回放 | TS 23.502 V16.18.0 → V16.19.0 使用官方原件和实际 Ollama/Milvus 完成。每版有 700 个条款和 258 条经回读验证的向量。活动版成功切换，固定查询仍可回查 V16.18.0。 |
+
+本服务负责归档订阅、SQLite 索引和 MCP 查询。Ollama/Milvus 向量构建、向量回执门禁及混合检索由 [联合项目](https://github.com/Howardgu007/5GC_troubleshooting_agent/tree/master#replay-an-official-historical-upgrade) 提供。
+
+后续验收包括轮询发现下一次官方新增版本、扩展其他规范的向量自动发布范围，以及用固定问题集比较 FTS5 与混合检索的 Recall@5 和 MRR@5。
