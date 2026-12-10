@@ -80,10 +80,19 @@ Verified sample: TS 23.502 V17.15.0 → **859 index records**, exact hit on
 
 ## Testing
 
+The [PR regression workflow](.github/workflows/ci.yml) runs the core and MCP
+contract suites on Python 3.12 for pull requests to `main` and pushes to
+`main`. It uses synthetic archives and local test fixtures. Run the same
+checks from the repository root with:
+
 ```bash
-python3 -m unittest discover -s tests -p test_spec_rag.py -v
-python3 -m unittest discover -s tests -v
+cd 5GC_Agent_3GPP_SpecSync_v0.1
+python3 -m pip install -r requirements-mcp.txt
+python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests_mcp -v
 ```
+
+The official-archive and Docker checks use the separate demo commands above.
 
 ## Related
 
