@@ -37,7 +37,7 @@ async def validate(client: Client, baseline: dict) -> dict:
         data = response.structured_content
         require(data is not None and data["schema_version"] == 1, "Missing structured content v1")
         require((data["spec_id"], data["release"], data["resolved_version"]) == (spec, release, version),
-                "The server must use the TC-18 official sample for this smoke test")
+                "The server returned a version different from the smoke baseline")
         for hit in data["hits"]:
             require((hit["spec_id"], hit["release"], hit["version"]) == (spec, release, version),
                     "Hit crosses a specification/version boundary")
@@ -81,8 +81,9 @@ async def validate(client: Client, baseline: dict) -> dict:
     }
 
 
-async def smoke(url: str) -> dict:
-    baseline = json.loads(BASELINE.read_text(encoding="utf-8"))["specifications"]["23.502@17.15.0"]
+async def smoke(url: str, baseline: dict | None = None) -> dict:
+    if baseline is None:
+        baseline = json.loads(BASELINE.read_text(encoding="utf-8"))["specifications"]["23.502@17.15.0"]
     async with httpx2.AsyncClient(timeout=5.0, trust_env=False) as http_client:
         transport = streamable_http_client(url, http_client=http_client)
         async with Client(transport, mode=PROTOCOL, read_timeout_seconds=5.0) as client:

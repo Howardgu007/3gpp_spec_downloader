@@ -1,5 +1,5 @@
 x-spec-image: &spec-image
-  image: 3gpp-spec-query:local
+  image: "${SPEC_IMAGE:-3gpp-spec-query:local}"
   build: .
 
 services:

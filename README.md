@@ -56,7 +56,9 @@ flowchart TD
   spec_rag/      DOCX clause parser, FTS5 index & query, worker, gate, MCP server
   tests/         download / subscription / retrieval tests (+ golden suites)
   docs/          requirement, implementation and test-case specs
-deploy/          Dockerfile, compose.yaml, bootstrap, serve, smoke
+deploy/          Container bootstrap, MCP server and smoke scripts
+Dockerfile       Spec query image
+compose.yaml     Bootstrap, query service and persistent data volume
 .githooks/       pre-push regression runner
 ```
 
@@ -78,6 +80,68 @@ python3 -m spec_rag --root "$data_root" search \
 Verified sample: TS 23.502 V17.15.0 → **859 index records**, exact hit on
 `4.2.2.2.2 General Registration`.
 
+### Deploy and roll back a test image
+
+The [image job](.github/workflows/ci.yml) builds after the ingestion and MCP
+regressions pass. The image rehearsal seeds a disposable volume from a
+synthetic DOCX, queries it over MCP, rejects an HTTP-only image that still
+opens its TCP port, then restores the first image against the same volume.
+The check compares the active result and document SHA-256 before and after.
+Successful `main` pushes retain `spec-test-image-<commit>` for 14 days.
+
+Download the artifact from Actions and run these commands in the extracted
+artifact directory on a Linux Docker test host:
+
+```bash
+sha256sum -c SHA256SUMS && docker image load -i image.tar.gz
+image="3gpp-spec-query:$(cat commit.txt)"
+test "$(docker image inspect --format '{{.Id}}' "$image")" = "$(cat image-id.txt)"
+test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$(cat commit.txt)"
+```
+
+From the repository checkout at that commit, run the offline rehearsal:
+
+```bash
+bash deploy/test-rollout.sh "$image"
+```
+
+To deploy the official TC-18 sample in a separate Compose test project, retain
+the verified image from the previous successful deployment. First start
+bootstraps TS 23.502 V17.15.0 from the official archive. Keep the project name
+and port the same during image swaps:
+
+```bash
+export SPEC_MCP_PORT=18765
+export SPEC_IMAGE="$image"
+docker compose -p spec-cd-test up -d --no-build --pull never --wait --wait-timeout 420 query
+docker compose -p spec-cd-test exec -T query python -m spec_rag.mcp_smoke \
+  --url "http://127.0.0.1:$SPEC_MCP_PORT/mcp"
+```
+
+For subsequent releases, verify and load the candidate artifact with the same
+checks and assign its tag to `candidate_image`. The rollout replaces only
+the query service. This example restores the verified previous image if either
+startup or the MCP contract fails:
+
+```bash
+smoke() {
+  docker compose -p spec-cd-test exec -T query python -m spec_rag.mcp_smoke \
+    --url "http://127.0.0.1:$SPEC_MCP_PORT/mcp"
+}
+replace_query() {
+  SPEC_IMAGE="$1" docker compose -p spec-cd-test up -d --no-deps --no-build \
+    --pull never --force-recreate --wait --wait-timeout 90 query
+}
+if ! replace_query "$candidate_image" || ! smoke; then
+  replace_query "$image" && smoke
+fi
+```
+
+The query mounts the existing SQLite volume read-only throughout the switch.
+The worker's regression gate controls changes to the active specification
+version separately. Keep the test volume when stopping the project if you
+intend to reuse its initialized corpus.
+
 ## Testing
 
 The [PR regression workflow](.github/workflows/ci.yml) runs the core and MCP
@@ -92,7 +156,8 @@ python3 -B -m unittest discover -s tests -v
 python3 -B -m unittest discover -s tests_mcp -v
 ```
 
-The official-archive and Docker checks use the separate demo commands above.
+Run the official-archive and container checks with the separate test-image
+commands above.
 
 ## Related
 

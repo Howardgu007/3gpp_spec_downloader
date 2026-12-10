@@ -180,3 +180,9 @@ python3 -B -m spec_rag --root "$DATA_ROOT" search --spec 23.502 --release 17 --a
 | 用例 | 验收标准 | 验收环境 |
 | --- | --- | --- |
 | **TC-25 PR 回归**（R-12、D-09） | 面向 `main` 的 PR 和 `main` 更新触发核心及 MCP 套件。任一套件失败时检查失败。核心套件覆盖候选门禁失败后保留旧版，MCP 套件覆盖精确版本、无活动版本等契约 | GitHub Actions Ubuntu、Python 3.12，使用合成归档及本地夹具。首次远端运行单独核验 |
+
+## 容器交付与镜像回切
+
+| 用例 | 设计与通过条件 | 环境与状态 |
+| --- | --- | --- |
+| **TC-26 测试镜像回切**（R-13、D-10） | 同一卷内用合成 DOCX 通过索引门禁。访问旧镜像 MCP 获取活动版及条款，替换成能够接受 TCP 连接但无法提供 MCP 的候选镜像。候选需通过 TCP 并被 MCP 检查拒绝。恢复原镜像 ID，活动和固定版查询及文档哈希均须与初始一致。该输入隔离应用就绪失效与语料变更。 | `bash deploy/test-rollout.sh IMAGE`，由 Linux Docker 和实际 MCP 执行。首次 GitHub Actions 运行单独核验。归档下载和官方样本部署按 README 复跑。 |
